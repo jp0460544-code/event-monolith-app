@@ -1,22 +1,39 @@
 {
   "name": "event-monolith-app",
   "version": "1.0.0",
-  "description": "Realtime event app",
-  "main": "index.js",
+  "description": "A simple monolith event management application with authentication, user roles, and realtime features",
+  "main": "dist/index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "dev": "node --watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "db:studio": "prisma studio",
+    "test:setup": "node test-setup.js setup",
+    "test:cleanup": "node test-setup.js cleanup"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
-  "devDependencies": {
-    "@types/node": "^24.9.1",
-    "prisma": "^6.18.0"
-  },
+  "keywords": ["event-management", "monolith", "elysia", "prisma", "websockets"],
+  "author": "Event Management App",
+  "license": "MIT",
   "dependencies": {
-    "@prisma/client": "^6.18.0",
-    "dotenv": "^17.2.3",
-    "jsonwebtoken": "^9.0.2"
+    "elysia": "^1.1.0",
+    "@elysiajs/swagger": "^1.1.0",
+    "@elysiajs/cors": "^1.1.0",
+    "@elysiajs/static": "^1.1.0",
+    "@prisma/client": "^5.7.0",
+    "prisma": "^5.7.0",
+    "jsonwebtoken": "^9.0.2",
+    "bcryptjs": "^2.4.3",
+    "nodemailer": "^6.9.7",
+    "zod": "^3.22.4"
+  },
+  "devDependencies": {
+    "@types/jsonwebtoken": "^9.0.5",
+    "@types/bcryptjs": "^2.4.6",
+    "@types/nodemailer": "^6.4.14",
+    "typescript": "^5.3.0",
+    "ts-node": "^10.9.0"
   }
 }
