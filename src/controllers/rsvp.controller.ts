@@ -1,7 +1,7 @@
 import { Elysia, t } from 'elysia'
 import { PrismaClient } from '@prisma/client'
 import { requireAuth } from '../middleware/auth.middleware'
-import { broadcastRSVPUpdate } from '../services/websocket.service'
+import { broadcastRSVPUpdate } from '../services/createwebsocket.service'
 
 const prisma = new PrismaClient()
 

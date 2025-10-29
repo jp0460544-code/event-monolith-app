@@ -1,154 +1,109 @@
-import { Elysia, t } from 'elysia'
-import bcrypt from 'bcryptjs'
-import { PrismaClient } from '@prisma/client'
-import { generateToken } from '../utils/jwt.utils'
-import { emailService } from '../services/email.service'
+import { Elysia } from 'elysia';
+import { z } from 'zod';
+import { AuthService } from '../services/auth.service.js';
+import { EmailService } from '../services/email.service.js';
+import { UserRole } from '@prisma/client';
 
-const prisma = new PrismaClient()
+// Validation schemas
+const signupSchema = z.object({
+  email: z.string().email('Invalid email format'),
+  password: z.string().min(6, 'Password must be at least 6 characters'),
+  role: z.nativeEnum(UserRole).optional().default(UserRole.ATTENDEE)
+});
 
-export const authController = new Elysia()
-  .post('/signup', async ({ body, set }) => {
+const loginSchema = z.object({
+  email: z.string().email('Invalid email format'),
+  password: z.string().min(1, 'Password is required')
+});
+
+export class AuthController {
+  private authService: AuthService;
+  private emailService: EmailService;
+
+  constructor(authService: AuthService, emailService: EmailService) {
+    this.authService = authService;
+    this.emailService = emailService;
+  }
+
+  /**
+   * Register a new user
+   */
+  async signup(body: any) {
     try {
-      const { email, password, role = 'ATTENDEE' } = body as {
-        email: string
-        password: string
-        role?: string
-      }
+      const { email, password, role } = signupSchema.parse(body);
 
-      // Validate email format
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-      if (!emailRegex.test(email)) {
-        set.status = 400
-        return {
-          error: 'Invalid email format'
-        }
-      }
+      // Register user
+      const user = await this.authService.register(email, password, role);
 
-      // Check if user already exists
-      const existingUser = await prisma.user.findUnique({
-        where: { email }
-      })
+      // Send welcome email
+      const emailResult = await this.emailService.sendWelcomeEmail(email, role);
 
-      if (existingUser) {
-        set.status = 409
-        return {
-          error: 'User already exists',
-          message: 'A user with this email already exists'
-        }
-      }
-
-      // Hash password
-      const hashedPassword = await bcrypt.hash(password, 12)
-
-      // Create user
-      const user = await prisma.user.create({
-        data: {
-          email,
-          password: hashedPassword,
-          role: role as any
-        }
-      })
-
-      // Send welcome email (mock)
-      try {
-        await emailService.sendWelcomeEmail(email)
-      } catch (emailError) {
-        console.log('Email sending failed (mock):', emailError)
-      }
-
-      set.status = 201
       return {
-        message: 'User created successfully',
-        user: {
-          id: user.id,
-          email: user.email,
-          role: user.role
-        }
+        success: true,
+        message: 'User registered successfully',
+        user,
+        emailSent: emailResult.success,
+        emailPreviewUrl: emailResult.previewUrl
+      };
+    } catch (error: any) {
+      if (error.name === 'ZodError') {
+        return {
+          success: false,
+          message: 'Validation error',
+          errors: error.errors
+        };
       }
-    } catch (error) {
-      console.error('Signup error:', error)
-      set.status = 500
+
       return {
-        error: 'Internal server error',
-        message: 'Failed to create user'
-      }
+        success: false,
+        message: error.message || 'Registration failed'
+      };
     }
-  }, {
-    body: t.Object({
-      email: t.String(),
-      password: t.String(),
-      role: t.Optional(t.String())
-    }),
-    detail: {
-      tags: ['Auth'],
-      summary: 'Register a new user',
-      description: 'Create a new user account with email and password'
-    }
-  })
-  .post('/login', async ({ body, set }) => {
+  }
+
+  /**
+   * Login user
+   */
+  async login(body: any) {
     try {
-      const { email, password } = body as {
-        email: string
-        password: string
-      }
+      const { email, password } = loginSchema.parse(body);
 
-      // Find user
-      const user = await prisma.user.findUnique({
-        where: { email }
-      })
+      const result = await this.authService.login(email, password);
 
-      if (!user) {
-        set.status = 401
-        return {
-          error: 'Invalid credentials',
-          message: 'Email or password is incorrect'
-        }
-      }
-
-      // Verify password
-      const isValidPassword = await bcrypt.compare(password, user.password)
-
-      if (!isValidPassword) {
-        set.status = 401
-        return {
-          error: 'Invalid credentials',
-          message: 'Email or password is incorrect'
-        }
-      }
-
-      // Generate JWT token
-      const token = generateToken({
-        userId: user.id,
-        email: user.email,
-        role: user.role
-      })
-
-      set.status = 200
       return {
+        success: true,
         message: 'Login successful',
-        token,
-        user: {
-          id: user.id,
-          email: user.email,
-          role: user.role
-        }
+        token: result.token,
+        user: result.user
+      };
+    } catch (error: any) {
+      if (error.name === 'ZodError') {
+        return {
+          success: false,
+          message: 'Validation error',
+          errors: error.errors
+        };
       }
-    } catch (error) {
-      console.error('Login error:', error)
-      set.status = 500
+
       return {
-        error: 'Internal server error',
-        message: 'Failed to login'
+        success: false,
+        message: error.message || 'Login failed'
+      };
+    }
+  }
+
+  /**
+   * Get current user profile
+   */
+  async getProfile(user: any) {
+    return {
+      success: true,
+      user: {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+        createdAt: user.createdAt
       }
-    }
-  }, {
-    body: t.Object({
-      email: t.String(),
-      password: t.String()
-    }),
-    detail: {
-      tags: ['Auth'],
-      summary: 'Login user',
-      description: 'Authenticate user and return JWT token'
-    }
-  })
+    };
+  }
+}

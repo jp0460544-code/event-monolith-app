@@ -1,387 +1,236 @@
-import { Elysia, t } from 'elysia'
-import { PrismaClient } from '@prisma/client'
-import { requireAuth, requireRole } from '../middleware/auth.middleware'
-import { broadcastEventUpdate, broadcastEventApproval } from '../services/websocket.service'
+import { Elysia } from 'elysia';
+import { z } from 'zod';
+import { EventService } from '../services/event.service.js';
+import { UserRole } from '@prisma/client';
 
-const prisma = new PrismaClient()
+// Validation schemas
+const createEventSchema = z.object({
+  title: z.string().min(1, 'Title is required').max(200, 'Title too long'),
+  description: z.string().min(1, 'Description is required').max(1000, 'Description too long'),
+  date: z.string().datetime('Invalid date format'),
+  location: z.string().min(1, 'Location is required').max(200, 'Location too long')
+});
 
-export const eventController = new Elysia()
-  .use(requireAuth)
-  .get('/events', async ({ user, set }) => {
+const updateEventSchema = z.object({
+  title: z.string().min(1, 'Title is required').max(200, 'Title too long').optional(),
+  description: z.string().min(1, 'Description is required').max(1000, 'Description too long').optional(),
+  date: z.string().datetime('Invalid date format').optional(),
+  location: z.string().min(1, 'Location is required').max(200, 'Location too long').optional()
+});
+
+export class EventController {
+  private eventService: EventService;
+
+  constructor(eventService: EventService) {
+    this.eventService = eventService;
+  }
+
+  /**
+   * Get all approved events
+   */
+  async getAllEvents(user: any) {
     try {
-      const events = await prisma.event.findMany({
-        where: {
-          approved: true        }
-        include: {
-          organizer: {
-            select: {
-              id: true,
-              email: true
-            }
-          },
-          rsvps: {
-            include: {
-              user: {
-                select: {
-                  id: true,
-                  email: true
-                }
-              }
-            }
-          }
-        },
-        orderBy: {
-          date: 'asc'
-        }
-      })
+      const events = await this.eventService.getAllApprovedEvents();
+      
+      return {
+        success: true,
+        events,
+        count: events.length
+      };
+    } catch (error: any) {
+      return {
+        success: false,
+        message: error.message || 'Failed to fetch events'
+      };
+    }
+  }
 
-      return {
-        events: events.map(event => ({
-          id: event.id,
-          title: event.title,
-          description: event.description,
-          date: event.date,
-          location: event.location,
-          organizer: event.organizer,
-          rsvpCount: event.rsvps.length,
-          createdAt: event.createdAt
-        }))
-      }
-    } catch (error) {
-      console.error('Error fetching events:', error)
-      set.status = 500
-      return {
-        error: 'Internal server error',
-        message: 'Failed to fetch events'
-      }
-    }
-  }, {
-    detail: {
-      tags: ['Events'],
-      summary: 'Get all approved events',
-      description: 'Retrieve all approved events with organizer and RSVP information'
-    }
-  })
-  .post('/events', async ({ body, user, set }) => {
+  /**
+   * Get all events (including unapproved) - for admin/organizer
+   */
+  async getAllEventsAdmin(user: any) {
     try {
-      const { title, description, date, location } = body as {
-        title: string
-        description: string
-        date: string
-        location: string
-      }
-
-      // Validate required fields
-      if (!title || !description || !date || !location) {
-        set.status = 400
-        return {
-          error: 'Missing required fields',
-          message: 'Title, description, date, and location are required'
-        }
-      }
-
-      // Validate date
-      const eventDate = new Date(date)
-      if (isNaN(eventDate.getTime())) {
-        set.status = 400
-        return {
-          error: 'Invalid date format',
-          message: 'Please provide a valid date'
-        }
-      }
-
-      // Check if date is in the future
-      if (eventDate <= new Date()) {
-        set.status = 400
-        return {
-          error: 'Invalid date',
-          message: 'Event date must be in the future'
-        }
-      }
-
-      const event = await prisma.event.create({
-        data: {
-          title,
-          description,
-          date: eventDate,
-          location,
-          organizerId: user!.userId,
-          approved: user!.role === 'ADMIN' // Auto-approve for admins
-        },
-        include: {
-          organizer: {
-            select: {
-              id: true,
-              email: true
-            }
-          }
-        }
-      })
-
-      // Broadcast event creation
-      broadcastEventUpdate(event, 'created')
-
-      set.status = 201
+      const events = await this.eventService.getAllEvents();
+      
       return {
+        success: true,
+        events,
+        count: events.length
+      };
+    } catch (error: any) {
+      return {
+        success: false,
+        message: error.message || 'Failed to fetch events'
+      };
+    }
+  }
+
+  /**
+   * Get events by organizer
+   */
+  async getEventsByOrganizer(user: any) {
+    try {
+      const events = await this.eventService.getEventsByOrganizer(user.id);
+      
+      return {
+        success: true,
+        events,
+        count: events.length
+      };
+    } catch (error: any) {
+      return {
+        success: false,
+        message: error.message || 'Failed to fetch organizer events'
+      };
+    }
+  }
+
+  /**
+   * Get event by ID
+   */
+  async getEventById(params: any, user: any) {
+    try {
+      const { id } = params;
+      const event = await this.eventService.getEventById(id);
+
+      if (!event) {
+        return {
+          success: false,
+          message: 'Event not found'
+        };
+      }
+
+      // Only show unapproved events to organizer or admin
+      if (!event.approved && event.organizerId !== user.id && user.role !== UserRole.ADMIN) {
+        return {
+          success: false,
+          message: 'Event not found'
+        };
+      }
+
+      return {
+        success: true,
+        event
+      };
+    } catch (error: any) {
+      return {
+        success: false,
+        message: error.message || 'Failed to fetch event'
+      };
+    }
+  }
+
+  /**
+   * Create a new event
+   */
+  async createEvent(body: any, user: any) {
+    try {
+      const validatedData = createEventSchema.parse(body);
+      
+      const eventData = {
+        ...validatedData,
+        date: new Date(validatedData.date),
+        organizerId: user.id
+      };
+
+      const event = await this.eventService.createEvent(eventData);
+
+      return {
+        success: true,
         message: 'Event created successfully',
-        event: {
-          id: event.id,
-          title: event.title,
-          description: event.description,
-          date: event.date,
-          location: event.location,
-          organizer: event.organizer,
-          approved: event.approved,
-          createdAt: event.createdAt
-        }
+        event
+      };
+    } catch (error: any) {
+      if (error.name === 'ZodError') {
+        return {
+          success: false,
+          message: 'Validation error',
+          errors: error.errors
+        };
       }
-    } catch (error) {
-      console.error('Error creating event:', error)
-      set.status = 500
+
       return {
-        error: 'Internal server error',
-        message: 'Failed to create event'
-      }
+        success: false,
+        message: error.message || 'Failed to create event'
+      };
     }
-  }, {
-    use: requireRole(['ORGANIZER', 'ADMIN']),
-    body: t.Object({
-      title: t.String(),
-      description: t.String(),
-      date: t.String(),
-      location: t.String()
-    }),
-    detail: {
-      tags: ['Events'],
-      summary: 'Create a new event',
-      description: 'Create a new event (requires ORGANIZER or ADMIN role)'
-    }
-  })
-  .put('/events/:id', async ({ params, body, user, set }) => {
+  }
+
+  /**
+   * Update an event
+   */
+  async updateEvent(params: any, body: any, user: any) {
     try {
-      const { id } = params as { id: string }
-      const { title, description, date, location } = body as {
-        title?: string
-        description?: string
-        date?: string
-        location?: string
-      }
+      const { id } = params;
+      const validatedData = updateEventSchema.parse(body);
 
-      // Find the event
-      const existingEvent = await prisma.event.findUnique({
-        where: { id },
-        include: { organizer: true }
-      })
+      const updateData: any = {};
+      if (validatedData.title) updateData.title = validatedData.title;
+      if (validatedData.description) updateData.description = validatedData.description;
+      if (validatedData.date) updateData.date = new Date(validatedData.date);
+      if (validatedData.location) updateData.location = validatedData.location;
 
-      if (!existingEvent) {
-        set.status = 404
-        return {
-          error: 'Event not found',
-          message: 'The specified event does not exist'
-        }
-      }
-
-      // Check permissions (organizer or admin)
-      if (existingEvent.organizerId !== user!.userId && user!.role !== 'ADMIN') {
-        set.status = 403
-        return {
-          error: 'Forbidden',
-          message: 'You can only update events you organized'
-        }
-      }
-
-      // Validate date if provided
-      let eventDate = existingEvent.date
-      if (date) {
-        eventDate = new Date(date)
-        if (isNaN(eventDate.getTime())) {
-          set.status = 400
-          return {
-            error: 'Invalid date format',
-            message: 'Please provide a valid date'
-          }
-        }
-      }
-
-      const updatedEvent = await prisma.event.update({
-        where: { id },
-        data: {
-          title: title || existingEvent.title,
-          description: description || existingEvent.description,
-          date: eventDate,
-          location: location || existingEvent.location
-        },
-        include: {
-          organizer: {
-            select: {
-              id: true,
-              email: true
-            }
-          }
-        }
-      })
-
-      // Broadcast event update
-      broadcastEventUpdate(updatedEvent, 'updated')
+      const event = await this.eventService.updateEvent(id, updateData, user.id, user.role);
 
       return {
+        success: true,
         message: 'Event updated successfully',
-        event: {
-          id: updatedEvent.id,
-          title: updatedEvent.title,
-          description: updatedEvent.description,
-          date: updatedEvent.date,
-          location: updatedEvent.location,
-          organizer: updatedEvent.organizer,
-          approved: updatedEvent.approved,
-          createdAt: updatedEvent.createdAt
-        }
+        event
+      };
+    } catch (error: any) {
+      if (error.name === 'ZodError') {
+        return {
+          success: false,
+          message: 'Validation error',
+          errors: error.errors
+        };
       }
-    } catch (error) {
-      console.error('Error updating event:', error)
-      set.status = 500
+
       return {
-        error: 'Internal server error',
-        message: 'Failed to update event'
-      }
+        success: false,
+        message: error.message || 'Failed to update event'
+      };
     }
-  }, {
-    use: requireRole(['ORGANIZER', 'ADMIN']),
-    params: t.Object({
-      id: t.String()
-    }),
-    body: t.Object({
-      title: t.Optional(t.String()),
-      description: t.Optional(t.String()),
-      date: t.Optional(t.String()),
-      location: t.Optional(t.String())
-    }),
-    detail: {
-      tags: ['Events'],
-      summary: 'Update an event',
-      description: 'Update an existing event (requires ORGANIZER or ADMIN role)'
-    }
-  })
-  .delete('/events/:id', async ({ params, user, set }) => {
+  }
+
+  /**
+   * Delete an event
+   */
+  async deleteEvent(params: any, user: any) {
     try {
-      const { id } = params as { id: string }
-
-      // Find the event
-      const existingEvent = await prisma.event.findUnique({
-        where: { id },
-        include: { organizer: true }
-      })
-
-      if (!existingEvent) {
-        set.status = 404
-        return {
-          error: 'Event not found',
-          message: 'The specified event does not exist'
-        }
-      }
-
-      // Check permissions (organizer or admin)
-      if (existingEvent.organizerId !== user!.userId && user!.role !== 'ADMIN') {
-        set.status = 403
-        return {
-          error: 'Forbidden',
-          message: 'You can only delete events you organized'
-        }
-      }
-
-      await prisma.event.delete({
-        where: { id }
-      })
-
-      // Broadcast event deletion
-      broadcastEventUpdate(existingEvent, 'deleted')
+      const { id } = params;
+      await this.eventService.deleteEvent(id, user.id, user.role);
 
       return {
+        success: true,
         message: 'Event deleted successfully'
-      }
-    } catch (error) {
-      console.error('Error deleting event:', error)
-      set.status = 500
+      };
+    } catch (error: any) {
       return {
-        error: 'Internal server error',
-        message: 'Failed to delete event'
-      }
+        success: false,
+        message: error.message || 'Failed to delete event'
+      };
     }
-  }, {
-    use: requireRole(['ORGANIZER', 'ADMIN']),
-    params: t.Object({
-      id: t.String()
-    }),
-    detail: {
-      tags: ['Events'],
-      summary: 'Delete an event',
-      description: 'Delete an existing event (requires ORGANIZER or ADMIN role)'
-    }
-  })
-  .put('/events/:id/approve', async ({ params, user, set }) => {
+  }
+
+  /**
+   * Approve an event (admin only)
+   */
+  async approveEvent(params: any, user: any) {
     try {
-      const { id } = params as { id: string }
-
-      // Find the event
-      const existingEvent = await prisma.event.findUnique({
-        where: { id }
-      })
-
-      if (!existingEvent) {
-        set.status = 404
-        return {
-          error: 'Event not found',
-          message: 'The specified event does not exist'
-        }
-      }
-
-      const updatedEvent = await prisma.event.update({
-        where: { id },
-        data: {
-          approved: true
-        },
-        include: {
-          organizer: {
-            select: {
-              id: true,
-              email: true
-            }
-          }
-        }
-      })
-
-      // Broadcast event approval
-      broadcastEventApproval(updatedEvent)
+      const { id } = params;
+      const event = await this.eventService.approveEvent(id);
 
       return {
+        success: true,
         message: 'Event approved successfully',
-        event: {
-          id: updatedEvent.id,
-          title: updatedEvent.title,
-          description: updatedEvent.description,
-          date: updatedEvent.date,
-          location: updatedEvent.location,
-          organizer: updatedEvent.organizer,
-          approved: updatedEvent.approved,
-          createdAt: updatedEvent.createdAt
-        }
-      }
-    } catch (error) {
-      console.error('Error approving event:', error)
-      set.status = 500
+        event
+      };
+    } catch (error: any) {
       return {
-        error: 'Internal server error',
-        message: 'Failed to approve event'
-      }
+        success: false,
+        message: error.message || 'Failed to approve event'
+      };
     }
-  }, {
-    use: requireRole(['ADMIN']),
-    params: t.Object({
-      id: t.String()
-    }),
-    detail: {
-      tags: ['Events'],
-      summary: 'Approve an event',
-      description: 'Approve an event (requires ADMIN role)'
-    }
-  })
+  }
+}
